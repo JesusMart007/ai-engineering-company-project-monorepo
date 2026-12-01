@@ -13,11 +13,16 @@ from __future__ import annotations
 import logging
 from collections import Counter
 
-from fastapi import APIRouter, Request
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
+from dependencies import get_current_user
+from telemetry.report import get_report
 from telemetry_schemas import TelemetryBatch, TelemetryReceipt
 from telemetry_service import store_batch
 
@@ -42,3 +47,24 @@ async def receive_events(request: Request) -> TelemetryReceipt:
         "telemetry batch: received=%d stored=%d rejected=%d %s", result.received, result.stored, result.rejected, dict(types)
     )
     return TelemetryReceipt(received=result.received, stored=result.stored, rejected=result.rejected)
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    """A date without offset is read as UTC; any other offset is converted to UTC."""
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+@router.get("/report", dependencies=[Depends(get_current_user)])
+def telemetry_report(start_date: datetime | None = None, end_date: datetime | None = None) -> dict[str, Any]:
+    """Technical report of the stored events: volume, errors, latency and login failures.
+
+    `start_date` / `end_date` (ISO 8601, optional) default to the last 7 days, UTC; the window is
+    [start_date, end_date). The result is cached in memory for 60 seconds per start/end pair.
+    Needs a token, unlike the intake: it exposes operational data to staff only.
+    """
+    start, end = _as_utc(start_date), _as_utc(end_date)
+    if start and end and start >= end:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "start_date must be earlier than end_date")
+    return get_report(start, end)

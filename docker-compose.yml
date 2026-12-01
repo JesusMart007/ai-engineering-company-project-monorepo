@@ -31,6 +31,7 @@ services:
       - .env
     volumes:
       - ./services/api:/app/services/api
+      - ./services/telemetry:/app/services/telemetry
     networks:
       - nexova-net
 

@@ -13,6 +13,7 @@ COPY api/requirements.txt ./
 RUN uv pip install --system -r requirements.txt
 
 COPY api ./
+COPY telemetry /app/services/telemetry
 
 EXPOSE 8000
 
