@@ -160,7 +160,8 @@ flowchart LR
 | Ruta | Contenido |
 |---|---|
 | `data/process/weekly_office_program_performance.py` | Transformaciones **puras y reutilizables**: `normalize_events`, `dedupe_by_event_id`, `assign_week_start`, `aggregate_weekly`, constante `OFFICE_CURRENCY = {"valencia": "EUR", "miami": "USD"}`. Sin I/O: se prueban con DataFrames de ejemplo. |
-| `data/pipelines/weekly_office_program_performance/` | Orquestación y I/O: `flow.py` (flow y subflows), `tasks.py` (tasks de extracción, validación, transformación, carga), `backfill.py`, `blocks.py` (Prefect blocks), `serving.py` (funciones de lectura que importan los endpoints), `sql/` (DDL y upsert). |
+| `data/pipelines/pipeline.py` | Punto de entrada (CLI): el flow y sus tasks de Prefect. |
+| `data/pipelines/weekly_office_program_performance/` | I/O: `store.py` (lectura de `telemetry_events`, upsert, `pipeline_runs`), `serving.py` (funciones que importan los endpoints), `sql/` (DDL, extracción y upsert). |
 | `data/process/` (artefactos) | Opcional: Parquet intermedio por corrida (`…/{run_id}/validated.parquet`) para auditoría y reanudación; ignorado por git. |
 | `services/reporting/` | Solo `router.py` y `schemas.py` (FastAPI). **Importa de `data/pipelines/`; `data/pipelines/` no importa de `services/`.** Mismo patrón que `services/telemetry` en `main.py`. |
 
@@ -390,3 +391,40 @@ Equivalencia con los nombres de ejemplo: estado → ruta 2; disparo manual → r
 **Cambios en el origen** (prerrequisitos de datos, no del pipeline): `Asset.programme_id`, `AssetEntry.unit_cost`, `Asset.min_stock`, y que los emisores rellenen `programme_id`, `unit_cost` y `total_cost` (§1).
 
 **Explícitamente excluido de la v1:** conversión de monedas (necesita una fuente de tipo de cambio; v2), eventos fuera de los cuatro listados, cualquier modificación de `services/telemetry/analysis.py` o `GET /telemetry/report`, y cualquier escritura en `telemetry_events`.
+
+## 14. Implementación (Parte 2)
+
+**Frecuencia prevista:** semanal, lunes 05:00 UTC (cron `0 5 * * 1`), sobre la semana ISO recién cerrada y las 2 anteriores.
+
+**Ejecución** (desde la raíz del repo; necesita `DATABASE_URL` en el entorno o en `services/api/.env`):
+
+```bash
+uv sync --project services/api
+uv run --project services/api python data/pipelines/pipeline.py                           # última semana cerrada
+uv run --project services/api python data/pipelines/pipeline.py --week-start 2026-07-13   # una semana concreta
+```
+
+Con el entorno de `services/api` activado basta `python data/pipelines/pipeline.py`. Termina con código 0 si la corrida se completa y 1 si falla. La primera ejecución crea el esquema `reporting`.
+
+**Resiliencia, tal como quedó en el código:**
+
+| Mecanismo | Dónde |
+|---|---|
+| Reintentos 3 × (30 s, 2 min, 8 min) con *jitter* | Tasks que consultan o cargan datos en Postgres (`DB_RETRIES`). `verify` usa 1 reintento y las actualizaciones de `pipeline_runs`, 3 cortos (2, 10 y 30 s). |
+| Caché de 1 hora | `transform_weekly_performance`. Clave: versión de las reglas + SHA-256 de los eventos validados. Un evento nuevo cambia la clave, así que nunca se sirve un resultado obsoleto. |
+| Paso opcional | `export_eval_snapshot` (JSON en `data/eval/`) con `return_state=True`: si falla, queda en `details.warnings` y la corrida termina `completed`. |
+| Fallo crítico explícito | `load_weekly_performance` con `return_state=True`: la corrida se cierra como `failed`, con las filas confirmadas en `records_loaded`. |
+| Idempotencia | Upsert por `(office, programme_id, week_start)`, en lotes de 200, una transacción por lote. |
+
+**Diferencias con el diseño de la Parte 1:**
+
+| Diseño | Implementación | Motivo |
+|---|---|---|
+| Credenciales en *blocks* de Prefect (§10) | Variables `TELEMETRY_READER_DATABASE_URL` y `REPORTING_WRITER_DATABASE_URL`; si faltan, `DATABASE_URL` | El script corre sin un servidor de Prefect persistente. Los valores del block de configuración son constantes en el código. |
+| Conversión a número en SQL (§4) | Los importes se leen como texto y se convierten en `validate` | Un solo importe mal formado abortaría la consulta entera en vez de rechazarse y contarse. |
+| `POST /reporting/pipeline-runs` crea un *deployment run* (§11) | Ejecuta el flow en segundo plano dentro de la API | Mismo motivo: no hay servidor de Prefect. |
+| Hooks `on_running` / `on_completion` / `on_failure` (§10) | El propio flow actualiza `pipeline_runs` | Mismo efecto, en un único lugar. |
+| Reanudar desde Parquet (§12) | La siguiente corrida reextrae y reutiliza la transformación en caché | Es la alternativa segura que §8 ya contempla. |
+| Verificación por conteo y suma de control (§8) | Compara todos los KPIs de cada fila | Detecta también diferencias que se compensan entre sí. |
+
+**Pendiente:** programar el cron en un entorno persistente, flow de *backfill*, reconciliación contra `assetentry`/`assetexit`, alertas y detección de silencio, roles de base de datos separados y persistencia de `requestId`.

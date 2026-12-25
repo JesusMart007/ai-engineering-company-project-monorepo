@@ -14,6 +14,10 @@ RUN uv pip install --system -r requirements.txt
 
 COPY api ./
 COPY telemetry /app/services/telemetry
+COPY reporting /app/services/reporting
+# The business pipeline lives in data/ (the "data" build context).
+COPY --from=data pipelines /app/data/pipelines
+COPY --from=data process /app/data/process
 
 EXPOSE 8000
 

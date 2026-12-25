@@ -25,6 +25,7 @@ services:
       context: ./services
       additional_contexts:
         shared: ./packages/shared
+        data: ./data
     ports:
       - "8000:8000"
     env_file:
@@ -32,6 +33,10 @@ services:
     volumes:
       - ./services/api:/app/services/api
       - ./services/telemetry:/app/services/telemetry
+      - ./services/reporting:/app/services/reporting
+      - ./data/pipelines:/app/data/pipelines
+      - ./data/process:/app/data/process
+      - ./data/eval:/app/data/eval
     networks:
       - nexova-net
 

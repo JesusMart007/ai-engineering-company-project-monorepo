@@ -19,6 +19,9 @@ from pydantic import BaseModel
 
 # The analysis pipeline lives in services/telemetry (a sibling of services/api): make it importable.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+# services/reporting imports the business pipeline from data/pipelines, at the repository root. Appended, not
+# inserted: nothing at the root may shadow a module of the API.
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))
 
 from config import TELEMETRY_ENDPOINT
 from database import (
@@ -31,6 +34,7 @@ from database import (
     users_db_path_from_env,
 )
 from errors import register_error_handlers
+from reporting.router import router as reporting_router
 from routes import auth, incident_manager, incidents, inventory, profiles, suppliers, telemetry, users
 from seed import seed
 
@@ -83,6 +87,7 @@ app.include_router(users.router)
 app.include_router(profiles.router)
 app.include_router(inventory.router)
 app.include_router(telemetry.router)
+app.include_router(reporting_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,

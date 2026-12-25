@@ -9,6 +9,7 @@ uis/backoffice/.next/
 uis/backoffice/node_modules/
 .pytest_cache/
 services/api/data/
+data/eval/weekly_office_program_performance/
 .env
 .env.*
 !.env.example
