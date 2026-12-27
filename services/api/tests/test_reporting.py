@@ -1,4 +1,4 @@
-"""Business pipeline without a database: pure transformations (data/process) and the /reporting contract."""
+"""The /reporting contract, without a database. The KPI calculations are tested in tests/pipelines/ at the repository root."""
 
 from __future__ import annotations
 
@@ -6,85 +6,12 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
-import pandas as pd
 import pytest
 
 from data.pipelines.weekly_office_program_performance import serving, store
-from data.process import weekly_office_program_performance as process
 
 MONDAY = date(2026, 7, 13)
 RUN_ID = uuid.uuid4()
-
-
-def event(event_type: str, office="valencia", programme_id="b2b-sales", when="2026-07-14T10:00:00Z", event_id=None, **tags) -> dict:
-    currency = tags.pop("currency", {"valencia": "EUR", "miami": "USD"}.get(office))
-    row = {"id": 1, "event_id": event_id or str(uuid.uuid4()), "timestamp": when, "event_type": event_type, "office": office,
-           "programme_id": programme_id, "currency": currency, "quantity": None, "unit_cost": None, "total_cost": None}
-    return {**row, **tags}
-
-
-def validate(*events: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
-    return process.split_valid_rejected(process.normalize_events(pd.DataFrame(events)))
-
-
-def test_kpis_per_office_programme_and_week():
-    valid, rejected = validate(
-        event(process.INBOUND, total_cost="0.10"),
-        event(process.INBOUND, total_cost="0.20"),
-        event(process.INBOUND, office="miami", total_cost="99.99"),
-        event(process.OUTBOUND, quantity="30"),
-        event(process.OUTBOUND, quantity="1"),
-        event(process.SHORTAGE),
-        event(process.COST_VARIANCE, office="miami"),
-    )
-    assert rejected.empty
-    rows = {row["office"]: row for row in process.aggregate_weekly(valid).to_dict(orient="records")}
-    assert rows["valencia"] == {
-        "office": "valencia", "programme_id": "b2b-sales", "week_start": MONDAY, "total_material_cost": Decimal("0.30"),
-        "kits_delivered_count": 2, "shortage_events_count": 1, "cost_variance_events_count": 0, "currency": "EUR",
-    }  # orders are counted, not units; cents add up exactly
-    assert (rows["miami"]["total_material_cost"], rows["miami"]["currency"]) == (Decimal("99.99"), "USD")
-    assert process.totals_by_currency(process.aggregate_weekly(valid)) == {"EUR": "0.30", "USD": "99.99"}
-
-
-def test_events_are_rejected_with_their_reason():
-    valid, rejected = validate(
-        event(process.OUTBOUND, programme_id=None),
-        event(process.OUTBOUND, programme_id="  "),
-        event(process.OUTBOUND, office="madrid", currency="EUR"),
-        event(process.OUTBOUND, currency="USD"),
-        event(process.INBOUND, total_cost="abc"),
-        event(process.INBOUND, total_cost="NaN"),
-        event(process.INBOUND),
-        event(process.OUTBOUND, total_cost="abc"),  # its cost is never used
-    )
-    assert rejected["reason"].value_counts().to_dict() == {
-        "null_programme_id": 2, "unknown_office": 1, "currency_mismatch": 1, "non_numeric_cost": 3
-    }
-    assert len(valid) == 1
-
-
-def test_missing_total_cost_falls_back_to_unit_cost_times_quantity():
-    valid, _ = validate(event(process.INBOUND, unit_cost="24.81", quantity="50"))
-    assert process.aggregate_weekly(valid)["total_material_cost"].tolist() == [Decimal("1240.50")]
-
-
-def test_duplicates_and_week_boundaries():
-    valid, _ = validate(
-        event(process.OUTBOUND, event_id="same"),
-        event(process.OUTBOUND, event_id="same"),
-        event(process.OUTBOUND, when="2026-07-19T23:59:59.999Z"),
-        event(process.OUTBOUND, when="2026-07-20T00:00:00Z"),
-        event(process.OUTBOUND, when="2026-07-20T01:00:00+02:00"),  # still Sunday in UTC
-    )
-    weekly = process.aggregate_weekly(valid)
-    assert dict(zip(weekly["week_start"], weekly["kits_delivered_count"], strict=True)) == {MONDAY: 3, date(2026, 7, 20): 1}
-
-
-def test_no_events_gives_no_rows():
-    valid, rejected = process.split_valid_rejected(process.normalize_events(pd.DataFrame([event(process.OUTBOUND)]).iloc[:0]))
-    assert rejected.empty and process.aggregate_weekly(valid).empty
-    assert process.offices_without_activity(valid, MONDAY) == ["miami", "valencia"]
 
 
 def test_last_closed_week():

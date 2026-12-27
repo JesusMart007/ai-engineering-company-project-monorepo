@@ -238,7 +238,7 @@ def finish_run(run_id: uuid.UUID, status: str, error_message: str | None = None,
 # --- Destination ----------------------------------------------------------------------------------
 
 
-def upsert_weekly(rows: list[dict[str, Any]], run_id: uuid.UUID) -> int:
+def upsert_weekly(rows: list[dict[str, Any]], run_id: uuid.UUID | None = None) -> int:
     """Upsert in batches, one transaction each. `records_loaded` moves in the same transaction as its batch,
     so after a crash it says exactly how many rows were committed."""
     upsert = text(_sql("upsert.sql"))
@@ -247,10 +247,11 @@ def upsert_weekly(rows: list[dict[str, Any]], run_id: uuid.UUID) -> int:
         batch = rows[offset : offset + LOAD_BATCH_SIZE]
         with writer_engine().begin() as connection:
             connection.execute(upsert, batch)
-            connection.execute(
-                text("update reporting.pipeline_runs set records_loaded = :loaded where run_id = :run_id"),
-                {"loaded": loaded + len(batch), "run_id": run_id},
-            )
+            if run_id is not None:
+                connection.execute(
+                    text("update reporting.pipeline_runs set records_loaded = :loaded where run_id = :run_id"),
+                    {"loaded": loaded + len(batch), "run_id": run_id},
+                )
         loaded += len(batch)
     return loaded
 

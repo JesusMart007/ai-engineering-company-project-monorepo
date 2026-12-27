@@ -17,6 +17,7 @@ const nextConfig: NextConfig = {
       { source: "/api/users/:path*", destination: `${API_INTERNAL_URL}/users/:path*` },
       // Fallback when NEXT_PUBLIC_INVENTORY_API_URL is not set: same-origin, no CORS.
       { source: "/api/inventory/:path*", destination: `${API_INTERNAL_URL}/inventory/:path*` },
+      { source: "/api/reporting/:path*", destination: `${API_INTERNAL_URL}/reporting/:path*` },
       { source: "/api/profiles/:path*", destination: `${API_INTERNAL_URL}/profiles/:path*` },
     ];
   },

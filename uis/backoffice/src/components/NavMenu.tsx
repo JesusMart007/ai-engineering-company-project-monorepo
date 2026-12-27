@@ -14,6 +14,7 @@ const LINKS = [
   { href: "/inventory/orders/inbound", label: "Entrada de activos" },
   { href: "/inventory/orders/outbound", label: "Salida de activos" },
   { href: "/inventory/orders", label: "Historial de órdenes" },
+  { href: "/reporting", label: "Reporte semanal" },
   { href: "/telemetry", label: "Telemetría" },
   { href: "/account/profile", label: "Mi perfil" },
 ];

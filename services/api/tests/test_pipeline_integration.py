@@ -24,7 +24,7 @@ if URL and make_url(URL).host not in {"localhost", "127.0.0.1"}:
     raise RuntimeError("PIPELINE_TEST_DATABASE_URL must be a local, disposable database: these tests empty it")
 
 from data.pipelines import pipeline  # noqa: E402
-from data.pipelines.weekly_office_program_performance import serving, store  # noqa: E402
+from data.pipelines.weekly_office_program_performance import serving, store, subflows, tasks  # noqa: E402
 
 WEEK = date(2026, 7, 13)
 START, END = store.week_bounds(WEEK)
@@ -36,7 +36,7 @@ KPIS = "select office, programme_id, week_start, total_material_cost, kits_deliv
 def prefect_server():
     from prefect.testing.utilities import prefect_test_harness
 
-    with prefect_test_harness():
+    with prefect_test_harness(server_startup_timeout=120):
         yield
 
 
@@ -44,11 +44,11 @@ def prefect_server():
 def db(monkeypatch, tmp_path):
     monkeypatch.setenv(store.READER_URL_ENV, URL)
     monkeypatch.setenv(store.WRITER_URL_ENV, URL)
-    monkeypatch.setattr(pipeline, "EVAL_DIR", tmp_path / "eval")
+    monkeypatch.setattr(tasks, "EVAL_DIR", tmp_path / "eval")
     # Same number of retries, no waiting.
     for name in ("open_pipeline_run", "plan_extraction", "extract_telemetry_events", "load_weekly_performance",
                  "verify_weekly_performance", "record_run_phase", "close_pipeline_run"):
-        monkeypatch.setattr(pipeline, name, getattr(pipeline, name).with_options(retry_delay_seconds=0, retry_jitter_factor=0))
+        monkeypatch.setattr(tasks, name, getattr(tasks, name).with_options(retry_delay_seconds=0, retry_jitter_factor=0))
     store.reader_engine.cache_clear()
     store.writer_engine.cache_clear()
 
@@ -120,13 +120,13 @@ def test_two_runs_leave_the_same_rows_and_do_not_touch_telemetry(db):
     assert (record["records_extracted"], record["records_rejected"], record["records_loaded"]) == (7, 2, 2)
     assert record["started_at"] < record["finished_at"]
     assert record["details"]["rejected_by_reason"] == {"null_programme_id": 1, "non_numeric_cost": 1}
-    assert len(list(pipeline.EVAL_DIR.iterdir())) == 2
+    assert len(list(tasks.EVAL_DIR.iterdir())) == 2
 
 
-def test_transform_is_cached_until_the_events_change(db, monkeypatch):
+def test_kpis_are_cached_until_the_events_change(db, monkeypatch):
     calls = []
-    aggregate = pipeline.process.aggregate_weekly
-    monkeypatch.setattr(pipeline.process, "aggregate_weekly", lambda events: calls.append(1) or aggregate(events))
+    count_kits = tasks.process.kits_delivered_count
+    monkeypatch.setattr(tasks.process, "kits_delivered_count", lambda events: calls.append(1) or count_kits(events))
     add(db, "outbound_order_created")
     run()
     run()
@@ -141,7 +141,7 @@ def test_optional_step_failure_does_not_stop_the_run(db, monkeypatch, tmp_path):
     seed(db)
     blocker = tmp_path / "a-file"
     blocker.write_text("")
-    monkeypatch.setattr(pipeline, "EVAL_DIR", blocker / "eval")
+    monkeypatch.setattr(tasks, "EVAL_DIR", blocker / "eval")
     assert run()["status"] == "completed"
     assert last_run(db)["details"]["warnings"][0].startswith("export_eval_snapshot: NotADirectoryError")
     assert len(query(db, KPIS)) == 2
@@ -229,3 +229,27 @@ def test_api_from_empty_database_to_kpis(db, auth_client):
     assert (latest["run_id"], latest["status"], latest["records_loaded"]) == (accepted.json()["run_id"], "completed", 2)
     entries = auth_client.get("/reporting/weekly-office-program-performance").json()["entries"]
     assert [(e["office"], e["total_material_cost"]) for e in entries] == [("valencia", 1240.5), ("miami", 1105.0)]
+
+
+def test_each_subflow_runs_on_its_own(db):
+    seed(db)
+    store.ensure_reporting_schema()
+    raw_events = subflows.extract_office_program_events_flow([WEEK])
+    assert len(raw_events) == 7
+    result = subflows.transform_office_program_kpis_flow(raw_events)
+    assert result.rejected_by_reason == {"null_programme_id": 1, "non_numeric_cost": 1}
+    assert subflows.load_weekly_office_program_performance_flow(result.weekly) == 2
+    assert [row["office"] for row in query(db, KPIS)] == ["miami", "valencia"]
+    assert query(db, "select count(*) as n from reporting.pipeline_runs") == [{"n": 0}]
+
+
+def test_a_large_week_goes_through_the_subflows(db):
+    """The events travel between subflows as parameters: Prefect must not choke on their size."""
+    with db.begin() as connection:
+        connection.execute(text(
+            "insert into telemetry_events (event_id, timestamp, event_type, service, user_id, session_id, tags) "
+            "select 'big-' || n, :when, 'outbound_order_created', 'backend', 'u', 's', "
+            "jsonb_build_object('office', 'valencia', 'programme_id', 'p' || (n % 300), 'currency', 'EUR') from generate_series(1, 20000) n"
+        ), {"when": START})
+    assert run()["records_loaded"] == 300
+    assert query(db, "select sum(kits_delivered_count) as n from reporting.weekly_office_program_performance") == [{"n": 20000}]

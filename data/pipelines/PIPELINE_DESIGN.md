@@ -160,8 +160,8 @@ flowchart LR
 | Ruta | Contenido |
 |---|---|
 | `data/process/weekly_office_program_performance.py` | Transformaciones **puras y reutilizables**: `normalize_events`, `dedupe_by_event_id`, `assign_week_start`, `aggregate_weekly`, constante `OFFICE_CURRENCY = {"valencia": "EUR", "miami": "USD"}`. Sin I/O: se prueban con DataFrames de ejemplo. |
-| `data/pipelines/pipeline.py` | Punto de entrada (CLI): el flow y sus tasks de Prefect. |
-| `data/pipelines/weekly_office_program_performance/` | I/O: `store.py` (lectura de `telemetry_events`, upsert, `pipeline_runs`), `serving.py` (funciones que importan los endpoints), `sql/` (DDL, extracción y upsert). |
+| `data/pipelines/pipeline.py` | Punto de entrada (CLI) y flow principal, que coordina los subflows. |
+| `data/pipelines/weekly_office_program_performance/` | `subflows.py` (un subflow por etapa), `tasks.py` (tasks de Prefect), `store.py` (lectura de `telemetry_events`, upsert, `pipeline_runs`), `serving.py` (funciones que importan los endpoints), `sql/` (DDL, extracción y upsert). |
 | `data/process/` (artefactos) | Opcional: Parquet intermedio por corrida (`…/{run_id}/validated.parquet`) para auditoría y reanudación; ignorado por git. |
 | `services/reporting/` | Solo `router.py` y `schemas.py` (FastAPI). **Importa de `data/pipelines/`; `data/pipelines/` no importa de `services/`.** Mismo patrón que `services/telemetry` en `main.py`. |
 
@@ -411,9 +411,9 @@ Con el entorno de `services/api` activado basta `python data/pipelines/pipeline.
 | Mecanismo | Dónde |
 |---|---|
 | Reintentos 3 × (30 s, 2 min, 8 min) con *jitter* | Tasks que consultan o cargan datos en Postgres (`DB_RETRIES`). `verify` usa 1 reintento y las actualizaciones de `pipeline_runs`, 3 cortos (2, 10 y 30 s). |
-| Caché de 1 hora | `transform_weekly_performance`. Clave: versión de las reglas + SHA-256 de los eventos validados. Un evento nuevo cambia la clave, así que nunca se sirve un resultado obsoleto. |
-| Paso opcional | `export_eval_snapshot` (JSON en `data/eval/`) con `return_state=True`: si falla, queda en `details.warnings` y la corrida termina `completed`. |
-| Fallo crítico explícito | `load_weekly_performance` con `return_state=True`: la corrida se cierra como `failed`, con las filas confirmadas en `records_loaded`. |
+| Caché de 1 hora | Las cuatro tasks que calculan los KPIs. Clave: nombre de la task + versión de las reglas + SHA-256 de los eventos validados. Un evento nuevo cambia la clave, así que nunca se sirve un resultado obsoleto. |
+| Paso opcional | Subflow `export-weekly-office-program-performance` (JSON en `data/eval/`) con `return_state=True`: si falla, queda en `details.warnings` y la corrida termina `completed`. |
+| Fallo crítico explícito | Subflow `load-weekly-office-program-performance` con `return_state=True`: la corrida se cierra como `failed`, con las filas confirmadas en `records_loaded`. |
 | Idempotencia | Upsert por `(office, programme_id, week_start)`, en lotes de 200, una transacción por lote. |
 
 **Diferencias con el diseño de la Parte 1:**
@@ -428,3 +428,35 @@ Con el entorno de `services/api` activado basta `python data/pipelines/pipeline.
 | Verificación por conteo y suma de control (§8) | Compara todos los KPIs de cada fila | Detecta también diferencias que se compensan entre sí. |
 
 **Pendiente:** programar el cron en un entorno persistente, flow de *backfill*, reconciliación contra `assetentry`/`assetexit`, alertas y detección de silencio, roles de base de datos separados y persistencia de `requestId`.
+
+## 15. Subflows, tests y dashboard (Parte 3)
+
+El flow principal `weekly-office-program-performance` lleva el registro de la corrida (`pipeline_runs`) y llama a los subflows en este orden:
+
+| Subflow | Recibe | Devuelve |
+|---|---|---|
+| `extract-office-program-events` | semanas, `snapshot_max_id` (opcional) | eventos crudos de los cuatro `event_type` |
+| `transform-office-program-kpis` | eventos crudos | filas por oficina, programa y semana; rechazados por motivo; oficinas sin actividad |
+| `load-weekly-office-program-performance` | filas, `run_id` (opcional) | filas cargadas, ya verificadas contra la tabla |
+| `export-weekly-office-program-performance` (opcional, `return_state=True`) | filas, `run_id`, detalles | ruta del JSON en `data/eval/` |
+
+Cada subflow recibe todo por parámetro y se puede ejecutar por separado. En la transformación hay una task por KPI:
+
+| KPI del BRIEFING | Task |
+|---|---|
+| Costo de material por oficina/programa | `calculate_total_material_cost` |
+| Kits entregados | `calculate_kits_delivered_count` |
+| Frecuencia de escasez | `calculate_shortage_events_count` |
+| Frecuencia de variación de costo | `calculate_cost_variance_events_count` |
+
+`transform_weekly_performance` une los cuatro en una fila por oficina, programa y semana. Validar y transformar comparten subflow, así que el checkpoint pasa de `extracted` a `transformed` sin registrar `validated`.
+
+**Tests unitarios** (en memoria, sin base de datos ni servidor de Prefect), desde la raíz:
+
+```bash
+uv run --project services/api python -m pytest tests/pipelines/test_pipeline.py
+```
+
+**Dashboard:** página `/reporting` del backoffice («Reporte semanal» en el menú), alimentada por `GET /reporting/weekly-office-program-performance`.
+
+**Mejoras adicionales:** ninguna nueva en esta parte. El bloqueo de corridas simultáneas (§12) ya se implementó en la Parte 2.
