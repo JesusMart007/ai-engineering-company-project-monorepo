@@ -1,0 +1,2 @@
+# minute hour day-of-month month day-of-week (UTC). Every night at 02:00: the previous UTC day closed two hours ago.
+0 2 * * * python scripts/nightly_export.py
