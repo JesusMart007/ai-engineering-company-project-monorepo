@@ -40,6 +40,25 @@ services:
     networks:
       - nexova-net
 
+  # Nightly telemetry job (services/scheduler/crontab). Its own container: it never shares a process with the API.
+  scheduler:
+    build:
+      context: ./services
+      dockerfile: scheduler/Dockerfile
+      additional_contexts:
+        scripts: ./scripts
+        data: ./data
+    env_file:
+      - .env
+    volumes:
+      - ./data/raw:/app/data/raw
+      - ./data/eval:/app/data/eval
+    restart: unless-stopped
+    # On stop, supercronic waits for the job in progress instead of leaving it half done.
+    stop_grace_period: 5m
+    networks:
+      - nexova-net
+
 volumes:
   website_node_modules:
   backoffice_node_modules:

@@ -47,3 +47,36 @@ Ningún mensaje de error incluye emails, contenido del CSV ni secretos. Si el se
 ```bash
 uv run --project services/api pytest scripts/tests
 ```
+
+## `nightly_export.py`: job nocturno de telemetría
+
+```bash
+uv run --project services/api python scripts/nightly_export.py                          # ayer (UTC)
+TARGET_DATE=2026-07-14 uv run --project services/api python scripts/nightly_export.py   # otro día ya cerrado
+```
+
+1. Exporta `telemetry_events` de ese día (UTC) a `data/raw/telemetry_YYYY-MM-DD.csv`, solo si no existe. Es un backup: el pipeline lee la base de datos, no este archivo. No se versiona porque contiene ids de usuario y de sesión.
+2. Lanza `data/pipelines/pipeline.py` como subproceso, con la última semana cerrada al terminar ese día (el pipeline es semanal).
+3. Registra la ejecución en `job_runs` (`services/job_runner.py`, tabla en `services/migrations/001_job_runs.sql`, que el propio job aplica): `pending → processing → completed | failed`.
+
+- **Lock:** la fila en `processing`. Otra instancia termina con código `0`, lo anota en el log y no deja fila.
+- **Idempotencia:** si ese día ya está `completed`, no hace nada. Un día `failed` se puede relanzar.
+- **Procesos muertos** (`kill -9`, corte de luz): la siguiente ejecución cierra como `failed` lo que lleve más de 3 h abierto.
+- **`job_runs` y `reporting.pipeline_runs`** son capas distintas: la primera registra el job nocturno; la segunda, el interior del ETL.
+
+| Salida | Significado |
+| --- | --- |
+| `0` | completado, ya hecho u otra instancia en curso |
+| `1` | fallo (el motivo queda en el log y en `job_runs.error_message`) |
+| `2` | `TARGET_DATE` no válida o de un día aún abierto |
+| `143` / `130` | interrumpido por SIGTERM / Ctrl+C (queda `failed`) |
+
+**Disparador:** el contenedor `scheduler` de `docker-compose.yml`, cada noche a las 02:00 UTC (`0 2 * * *`, en `services/scheduler/crontab`).
+
+```bash
+docker compose up -d --build scheduler
+docker compose logs -f scheduler
+docker compose run --rm -e TARGET_DATE=2026-07-14 scheduler python scripts/nightly_export.py   # a mano
+```
+
+Si el contenedor está parado a las 02:00, esa noche no se recupera sola: relánzala con `TARGET_DATE`.

@@ -1,0 +1,6 @@
+# Only what the nightly job and the pipeline import: no FastAPI application code runs here.
+sqlalchemy>=2
+psycopg2-binary>=2.9.13
+python-dotenv>=1.2.4
+pandas>=3.1.2
+prefect>=3

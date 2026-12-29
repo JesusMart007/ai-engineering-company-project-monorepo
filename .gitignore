@@ -15,3 +15,6 @@ data/eval/weekly_office_program_performance/
 !.env.example
 uis/backoffice/coverage/
 services/api/.coverage
+# Nightly backups of telemetry_events: they carry user and session ids
+data/raw/telemetry_*.csv
+data/raw/telemetry_*.csv.partial

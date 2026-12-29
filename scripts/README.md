@@ -30,3 +30,7 @@ Validates every row with the analyzer rules, maps it as described in `CONTEXT-ne
 ```bash
 uv run --project services/api pytest scripts/tests
 ```
+
+## `nightly_export.py`: nightly telemetry job
+
+Backs up yesterday's `telemetry_events` (UTC) to `data/raw/`, launches the business pipeline and records the run in `job_runs`. Runs every night at 02:00 UTC in the `scheduler` container; `TARGET_DATE=YYYY-MM-DD` selects another closed day. See [README.es.md](./README.es.md) for details.
